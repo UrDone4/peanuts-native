@@ -105,3 +105,11 @@ uint32_t *vka_spv_lower_addr64(vka_addr64_res *lo, const uint32_t *spv, size_t n
 // Whether every module made goes through vka_spv_lower_addr64: sw the DM_VK_I64_ADDR_LOWER value (-1 unset, 0 off, else on), has_int64 the device's shaderInt64
 static inline int vka_spv_addr64_wanted(int sw, int has_int64) { return sw < 0 ? !has_int64 : sw != 0; }
 
+// PEANUTS begin: a guest module's reads of descriptor arrays (uniform or storage buffers, images, samplers) through an index that is not a constant, decorated NonUniform
+// (vka_spvpatch.c vka_spv_nonuniform): NVIDIA's driver reads such an index per invocation without the decoration, Adreno drivers take one for a whole wave unless it is
+// there (Super Mario Galaxy's skinned models: each vertex's matrix block chosen by its matrix index). The chains into the arrays, chains and copies of them and the image
+// and sampler descriptors loaded through them get the decoration, with the capabilities and SPV_EXT_descriptor_indexing. *caps: bit 0 uniform buffers, 1 storage
+// buffers, 2 sampled images and samplers, 3 storage images among the arrays decorated. A malloc'd copy (*out_nw words, *sites the chains into an array decorated);
+// NULL with err empty when there is nothing to decorate, NULL with the reason in err when the module cannot be read
+uint32_t *vka_spv_nonuniform(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, unsigned *caps, char *err, size_t errn);
+// PEANUTS end

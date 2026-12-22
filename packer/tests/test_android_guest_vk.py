@@ -141,15 +141,17 @@ int main(void) {
         self.assertEqual(rows.get('fps_limit'), '60')
 
     def test_swapchain_minimum_for_the_guest(self):
-        # The guest is told a minimum of at most 3 images (Android 15 and later surfaces say 4), gets its images in turn, and each present
+        # The guest is told a minimum of at most 3 images by default (Android 15 and later surfaces say 4), gets its images in turn, and each present
         # goes to the Android image its acquire took: an Android swapchain with more images never hands the guest an index past its own.
         src = (Path(__file__).resolve().parents[2] / 'engine/gfx/vk_android/vka_guest.c').read_text()
         def body(head):
             b = src[src.index(head):]
             return b[:b.index('\n}\n')]
         caps = body('static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(')
-        self.assertIn('out->minImageCount > 3', caps)
-        self.assertIn('out->minImageCount = 3;', caps)
+        # at most the profile's guest_min_images (DM_VK_GUEST_MIN_IMAGES overrides), else 3 (Super Mario Galaxy sets 2: it asks for 2 and traps when the minimum is above)
+        self.assertIn('VKA_ENV("DM_VK_GUEST_MIN_IMAGES", DM_GAME_GUEST_MIN_IMAGES ? (int)DM_GAME_GUEST_MIN_IMAGES : 3)', caps)
+        self.assertIn('out->minImageCount > (uint32_t)most', caps)
+        self.assertIn('out->minImageCount = (uint32_t)most;', caps)
         acquire = body('static VkResult guest_vkAcquireNextImageKHR(')
         self.assertIn('s->turn++ % s->n', acquire)
         self.assertIn('s->real_of[i] = j;', acquire)

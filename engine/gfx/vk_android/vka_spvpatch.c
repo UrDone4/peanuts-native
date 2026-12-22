@@ -2595,3 +2595,79 @@ done:
     return o.w;   // NULL when the module declares no Int64
 }
 
+// PEANUTS begin: NonUniform for reads of descriptor arrays through an index that is not a constant (vka_spvpatch.h)
+uint32_t *vka_spv_nonuniform(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, unsigned *caps, char *err, size_t errn) {
+#define FAIL(...) do { snprintf(err, errn, __VA_ARGS__); goto fail; } while (0)
+    enum { NU_Ext = 10, NU_Cap = 17, NU_TypeImage = 25, NU_TypeSampler = 26, NU_TypeSampledImage = 27, NU_TypeArray = 28, NU_TypeRuntimeArray = 29, NU_TypeStruct = 30,
+           NU_TypePointer = 32, NU_Function = 54, NU_Variable = 59, NU_Load = 61, NU_AC = 65, NU_IBAC = 66, NU_PAC = 67, NU_IBPAC = 70, NU_Decorate = 71,
+           NU_CopyObject = 83, NU_SampledImage = 86, NU_DecBlock = 2, NU_DecBufferBlock = 3, NU_DecNonUniform = 5300,
+           NU_CapShaderNonUniform = 5301, NU_CapUBO = 5306, NU_CapSampled = 5307, NU_CapSSBO = 5308, NU_CapStorageImage = 5309,
+           NU_SCUniformConstant = 0, NU_SCUniform = 2, NU_SCStorageBuffer = 12 };
+    uint32_t *pt_sc = NULL, *pt_to = NULL, *el = NULL; uint8_t *kind = NULL, *isconst = NULL, *block = NULL, *nu = NULL, *had = NULL; vec_t o = {0};
+    *sites = 0; *caps = 0; err[0] = 0; *out_nw = 0;
+    if (nw < 5 || w[0] != 0x07230203) { snprintf(err, errn, "not SPIR-V"); return NULL; }
+    uint32_t bound = w[3];
+    if (!bound || bound > (1u << 24)) { snprintf(err, errn, "id bound %u", bound); return NULL; }
+    pt_sc = calloc(bound, 4); pt_to = calloc(bound, 4); el = calloc(bound, 4); kind = calloc(bound, 1); isconst = calloc(bound, 1); block = calloc(bound, 1); nu = calloc(bound, 1); had = calloc(bound, 1);
+    if (!pt_sc || !pt_to || !el || !kind || !isconst || !block || !nu || !had) FAIL("out of memory");
+    // kind[id] of a type: 1 a buffer block (Block), 2 BufferBlock, 3 a sampled image / sampler / image with Sampled 1, 4 a storage image; of an array variable: 0x10 | its element's kind
+    int has_cap[5] = {0}, has_ext = 0; size_t caps_end = 0, first_decl = 0, first_fn = nw;
+    for (int pass = 0; pass < 2; pass++)   // pass 0 the declarations (decorations come before the types they name), pass 1 the function bodies in order
+    for (size_t i = 5; i < nw;) {
+        uint32_t op = w[i] & 0xffff, len = w[i] >> 16; const uint32_t *in = w + i;
+        if (!len || i + len > nw) FAIL("bad instruction at word %zu", i);
+        if (pass == 0) {
+            if (!caps_end && op != NU_Cap) caps_end = i;
+            if (!first_decl && op != NU_Cap && op != NU_Ext && op != 11 && op != 14 && op != 15 && op != 16 && op != 331 && !(op >= 2 && op <= 8) && op != 330 && op != 0 && !is_annot(op)) first_decl = i;
+            if (op == NU_Function && first_fn == nw) first_fn = i;
+            if (op == NU_Cap && len >= 2) { uint32_t c = in[1]; has_cap[0] |= c == NU_CapShaderNonUniform; has_cap[1] |= c == NU_CapUBO; has_cap[2] |= c == NU_CapSSBO; has_cap[3] |= c == NU_CapSampled; has_cap[4] |= c == NU_CapStorageImage; }
+            else if (op == NU_Ext && len >= 8 && !memcmp(in + 1, "SPV_EXT_descriptor_indexing", 28)) has_ext = 1;
+            else if (op == NU_Decorate && len >= 3 && in[1] < bound) { if (in[2] == NU_DecBlock) block[in[1]] = 1; else if (in[2] == NU_DecBufferBlock) block[in[1]] = 2; else if (in[2] == NU_DecNonUniform) nu[in[1]] = had[in[1]] = 1; }
+            else if (i >= first_fn) { i += len; continue; }
+            else if (op == NU_TypeStruct && len >= 2 && in[1] < bound) kind[in[1]] = block[in[1]];
+            else if (op == NU_TypeImage && len >= 9 && in[1] < bound) kind[in[1]] = in[7] == 2 ? 4 : 3;
+            else if ((op == NU_TypeSampler || op == NU_TypeSampledImage) && len >= 2 && in[1] < bound) kind[in[1]] = 3;
+            else if ((op == NU_TypeArray || op == NU_TypeRuntimeArray) && len >= 3 && in[1] < bound) el[in[1]] = in[2];
+            else if (op == NU_TypePointer && len >= 4 && in[1] < bound) { pt_sc[in[1]] = in[2]; pt_to[in[1]] = in[3]; }
+            else if (((op >= 41 && op <= 46) || (op >= 48 && op <= 52)) && len >= 3 && in[2] < bound) isconst[in[2]] = 1;   // constants and specialization constants: uniform
+            else if (op == NU_Variable && len >= 4 && in[1] < bound && in[2] < bound) {
+                uint32_t sc = in[3], arr = pt_to[in[1]], e = arr < bound ? el[arr] : 0, k = e && e < bound ? kind[e] : 0;
+                if (k && ((sc == NU_SCUniform && (k == 1 || k == 2)) || (sc == NU_SCStorageBuffer && k <= 2) || (sc == NU_SCUniformConstant && k >= 3)))
+                    kind[in[2]] = (uint8_t)(0x10 | (sc == NU_SCStorageBuffer ? 2 : k));
+            }
+        } else if (i >= first_fn) {
+            if ((op == NU_AC || op == NU_IBAC || op == NU_PAC || op == NU_IBPAC) && len >= 4 && in[2] < bound && in[3] < bound && !nu[in[2]]) {
+                uint32_t base = in[3];
+                if (kind[base] >= 0x10 && len >= 5 && in[4] < bound && !isconst[in[4]]) { nu[in[2]] = 1; kind[in[2]] = kind[base]; (*sites)++; *caps |= 1u << ((kind[base] & 0xf) - 1); }
+                else if (nu[base] && kind[base]) { nu[in[2]] = 1; kind[in[2]] = kind[base]; }
+            } else if (op == NU_CopyObject && len >= 4 && in[2] < bound && in[3] < bound && nu[in[3]] && kind[in[3]] && !nu[in[2]]) { nu[in[2]] = 1; kind[in[2]] = kind[in[3]]; }
+            else if (op == NU_Load && len >= 4 && in[2] < bound && in[3] < bound && nu[in[3]] && (kind[in[3]] & 0xf) >= 3 && !nu[in[2]]) { nu[in[2]] = 1; kind[in[2]] = kind[in[3]]; }   // the image / sampler descriptor itself
+            else if (op == NU_SampledImage && len >= 5 && in[2] < bound && in[3] < bound && in[4] < bound && (nu[in[3]] || nu[in[4]]) && !nu[in[2]]) { nu[in[2]] = 1; kind[in[2]] = 0x13; }
+        }
+        i += len;
+    }
+    if (!*sites) goto none;
+    if (!caps_end || !first_decl || first_fn == nw) FAIL("no capabilities, declarations or function");
+    uint32_t want[5] = {NU_CapShaderNonUniform, NU_CapUBO, NU_CapSSBO, NU_CapSampled, NU_CapStorageImage};
+    int need[5] = {1, !!(*caps & 1), !!(*caps & 2), !!(*caps & 4), !!(*caps & 8)};
+    if (!put_n(&o, w, 5)) FAIL("out of memory");
+    for (size_t i = 5; i < nw;) {
+        uint32_t len = w[i] >> 16;
+        if (i == caps_end) {
+            for (int c = 0; c < 5; c++) if (need[c] && !has_cap[c]) { uint32_t x[2] = {2u << 16 | NU_Cap, want[c]}; if (!put_n(&o, x, 2)) FAIL("out of memory"); }
+            if (!has_ext) { uint32_t x[8] = {8u << 16 | NU_Ext}; memcpy(x + 1, "SPV_EXT_descriptor_indexing", 28); if (!put_n(&o, x, 8)) FAIL("out of memory"); }
+        }
+        if (i == first_decl) for (uint32_t id = 1; id < bound; id++) if (nu[id] && !had[id]) { uint32_t x[3] = {3u << 16 | NU_Decorate, id, NU_DecNonUniform}; if (!put_n(&o, x, 3)) FAIL("out of memory"); }
+        if (!put_n(&o, w + i, len)) FAIL("out of memory");
+        i += len;
+    }
+    *out_nw = o.n;
+    free(pt_sc); free(pt_to); free(el); free(kind); free(isconst); free(block); free(nu); free(had);
+    return o.w;
+fail:
+none:
+    free(o.w); free(pt_sc); free(pt_to); free(el); free(kind); free(isconst); free(block); free(nu); free(had); *sites = err[0] ? 0 : *sites;
+    return NULL;
+#undef FAIL
+}
+// PEANUTS end

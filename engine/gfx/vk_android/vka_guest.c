@@ -5,6 +5,7 @@
 #include "vka_guest_ext.h"
 #include "vka_guest_crop.h"
 #include "game_profile.h"
+#include "vka_spvpatch.h"
 #include <dlfcn.h>
 
 static void *loader;
@@ -32,7 +33,6 @@ static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint
 GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
 // The other calls the host FPCR matters for: (name, return, params, args)
 #define GUEST_FP(X) \
-    X(vkCreateShaderModule, VkResult, (VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out), (d, ci, NULL, out)) \
     X(vkCreateComputePipelines, VkResult, (VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out), (d, c, n, ci, NULL, out)) \
     X(vkDeviceWaitIdle, VkResult, (VkDevice d), (d)) \
     X(vkWaitForFences, VkResult, (VkDevice d, uint32_t n, const VkFence *f, VkBool32 all, uint64_t t), (d, n, f, all, t)) \
@@ -67,13 +67,85 @@ GUEST_BIGSTACK(fp_vkQueueWaitIdle)
 static PFN_vkCreateDevice fpreal_vkCreateDevice;
 static VkPhysicalDevice last_physical; static VkDevice last_device;
 static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out) __attribute__((used));
+// PEANUTS: DM_VK_GUEST_NONUNIFORM (default 1): the guest's reads of descriptor arrays through an index that is not a constant are decorated NonUniform as its shader
+// modules are made (vka_spv_nonuniform). NVIDIA's driver reads such an index per invocation without it; Adreno drivers take one index for a whole wave, so a vertex whose
+// matrix lies in another uniform buffer of the array than its wave's first one is moved by the wrong matrix (Super Mario Galaxy: Mario's skinned model torn into
+// long spikes on the AYN Odin 3, Turnip). The device is given the descriptor indexing features the decoration needs where it has them (instance Vulkan 1.1 and later)
+static uint32_t guest_api;   // the guest instance's apiVersion (create)
+static int nu_wanted(void) { return VKA_ENV("DM_VK_GUEST_NONUNIFORM", 1) != 0; }
 static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *ci, const VkAllocationCallbacks *a, VkDevice *out) {
+    VkDeviceCreateInfo c2; const char *names[64]; VkPhysicalDeviceDescriptorIndexingFeatures dif = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+    const char *how = "off";
+    if (ci && nu_wanted()) {
+        PFN_vkGetPhysicalDeviceFeatures2 gf2 = guest_api >= VK_API_VERSION_1_1 ? (PFN_vkGetPhysicalDeviceFeatures2)dlsym(loader, "vkGetPhysicalDeviceFeatures2") : NULL;
+        PFN_vkEnumerateDeviceExtensionProperties ede = (PFN_vkEnumerateDeviceExtensionProperties)dlsym(loader, "vkEnumerateDeviceExtensionProperties");
+        VkPhysicalDeviceDescriptorIndexingFeatures sup = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES};
+        VkPhysicalDeviceFeatures2 f2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &sup};
+        how = "the device's features unknown (instance before Vulkan 1.1): modules decorated only";
+        if (gf2) {
+            FP_IN; gf2(p, &f2); FP_OUT;
+            VkBool32 ub = sup.shaderUniformBufferArrayNonUniformIndexing, sb = sup.shaderStorageBufferArrayNonUniformIndexing,
+                     si = sup.shaderSampledImageArrayNonUniformIndexing, st = sup.shaderStorageImageArrayNonUniformIndexing;
+            VkBaseOutStructure *v12 = NULL, *di = NULL;
+            for (const VkBaseInStructure *b = ci->pNext; b; b = b->pNext) {
+                if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) v12 = (VkBaseOutStructure *)b;
+                else if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES) di = (VkBaseOutStructure *)b;
+            }
+            if (v12) {   // the guest's own structures: their bits set where the device has them
+                VkPhysicalDeviceVulkan12Features *f = (VkPhysicalDeviceVulkan12Features *)v12;
+                f->shaderUniformBufferArrayNonUniformIndexing |= ub; f->shaderStorageBufferArrayNonUniformIndexing |= sb;
+                f->shaderSampledImageArrayNonUniformIndexing |= si; f->shaderStorageImageArrayNonUniformIndexing |= st; how = "set in the guest's Vulkan 1.2 features";
+            } else if (di) {
+                VkPhysicalDeviceDescriptorIndexingFeatures *f = (VkPhysicalDeviceDescriptorIndexingFeatures *)di;
+                f->shaderUniformBufferArrayNonUniformIndexing |= ub; f->shaderStorageBufferArrayNonUniformIndexing |= sb;
+                f->shaderSampledImageArrayNonUniformIndexing |= si; f->shaderStorageImageArrayNonUniformIndexing |= st; how = "set in the guest's descriptor indexing features";
+            } else if (ci->enabledExtensionCount < sizeof names / sizeof *names - 1) {
+                int listed = 0, has = 0; uint32_t n = 0;
+                for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) { names[i] = ci->ppEnabledExtensionNames[i]; listed |= !strcmp(names[i], VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME); }
+                VkExtensionProperties *ep = NULL;
+                if (ede && ede(p, NULL, &n, NULL) == VK_SUCCESS && n && (ep = calloc(n, sizeof *ep)) && ede(p, NULL, &n, ep) >= 0)
+                    for (uint32_t i = 0; i < n; i++) has |= !strcmp(ep[i].extensionName, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+                free(ep);
+                if (has) {
+                    c2 = *ci;
+                    if (!listed) { names[c2.enabledExtensionCount++] = VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME; c2.ppEnabledExtensionNames = names; }
+                    dif.shaderUniformBufferArrayNonUniformIndexing = ub; dif.shaderStorageBufferArrayNonUniformIndexing = sb;
+                    dif.shaderSampledImageArrayNonUniformIndexing = si; dif.shaderStorageImageArrayNonUniformIndexing = st;
+                    dif.pNext = (void *)c2.pNext; c2.pNext = &dif; ci = &c2; how = "VK_EXT_descriptor_indexing added";
+                } else how = "the device has no VK_EXT_descriptor_indexing: modules decorated only";
+            }
+            VLOG("guest NonUniform indexing (DM_VK_GUEST_NONUNIFORM): %s; the device's uniform buffers %u, storage buffers %u, sampled images %u, storage images %u",
+                 how, ub, sb, si, st);
+        } else VLOG("guest NonUniform indexing (DM_VK_GUEST_NONUNIFORM): %s", how);
+    }
     FP_IN; VkResult r = fpreal_vkCreateDevice(p, ci, NULL, out); FP_OUT;
     VLOG("guest vkCreateDevice: %d (%u queue families, %u extensions)", r, ci ? ci->queueCreateInfoCount : 0, ci ? ci->enabledExtensionCount : 0);
     if (r == VK_SUCCESS) { last_physical = p; last_device = *out; }
     return r;
 }
 GUEST_BIGSTACK(fp_vkCreateDevice)
+static PFN_vkCreateShaderModule fpreal_vkCreateShaderModule;
+static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) __attribute__((used));
+static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) {
+    static int made, changed, sites_all, failed;
+    VkShaderModuleCreateInfo c2; uint32_t *nw = NULL;
+    if (ci && ci->pCode && ci->codeSize >= 20 && nu_wanted()) {
+        size_t on = 0; int sites = 0; unsigned caps = 0; char err[160];
+        nw = vka_spv_nonuniform(ci->pCode, ci->codeSize / 4, &on, &sites, &caps, err, sizeof err);
+        if (nw) {
+            c2 = *ci; c2.pCode = nw; c2.codeSize = on * 4; ci = &c2;
+            int k = __atomic_add_fetch(&changed, 1, __ATOMIC_RELAXED); __atomic_add_fetch(&sites_all, sites, __ATOMIC_RELAXED);
+            if (k <= 3) VLOG("guest shader module: %d descriptor array read(s) by a non-constant index decorated NonUniform (arrays: 0x%x = 1 uniform buffers, 2 storage buffers, 4 sampled images, 8 storage images)", sites, caps);
+        } else if (err[0] && __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED) <= 3) VRED("guest shader module: not decorated NonUniform: %s", err);
+    }
+    FP_IN; VkResult r = fpreal_vkCreateShaderModule(d, ci, NULL, out); FP_OUT;
+    free(nw);
+    int m = __atomic_add_fetch(&made, 1, __ATOMIC_RELAXED);
+    if (m % 1000 == 0 && nu_wanted()) VLOG("guest shader modules: %d made, %d decorated NonUniform (%d reads), %d not readable", m, __atomic_load_n(&changed, __ATOMIC_RELAXED),
+                                          __atomic_load_n(&sites_all, __ATOMIC_RELAXED), __atomic_load_n(&failed, __ATOMIC_RELAXED));
+    return r;
+}
+GUEST_BIGSTACK(fp_vkCreateShaderModule)
 #define GUEST_WSI(X) X(vkQueuePresentKHR) X(vkCreateSwapchainKHR) X(vkDestroySwapchainKHR) X(vkDestroySurfaceKHR) X(vkAcquireNextImageKHR) \
     X(vkGetPhysicalDeviceSurfaceSupportKHR) X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR) X(vkGetPhysicalDeviceSurfaceFormatsKHR) X(vkGetPhysicalDeviceSurfacePresentModesKHR) \
     X(vkGetSwapchainImagesKHR) X(vkGetDeviceQueue)
@@ -97,6 +169,7 @@ static void open_loader(void) {
 #define LOADFP(f, ret, params, args) fpreal_##f = (PFN_##f)dlsym(loader, #f); if (!fpreal_##f) die("[RED] guest Vulkan: selected loader lacks " #f);
     GUEST_FP(LOADFP)
     LOADFP(vkCreateDevice, , , )
+    LOADFP(vkCreateShaderModule, , , )
     LOADFP(vkQueueSubmit, , , )
     LOADFP(vkQueueWaitIdle, , , )
 #undef LOADFP
@@ -123,10 +196,11 @@ static VkResult create(const VkInstanceCreateInfo *in, const VkAllocationCallbac
     }
     for (uint32_t i = 0; i < in->enabledExtensionCount; ++i) names[i] = android_extension_name(in->ppEnabledExtensionNames[i]);
     VkInstanceCreateInfo ci = *in;
+    guest_api = in->pApplicationInfo && in->pApplicationInfo->apiVersion ? in->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
     ci.ppEnabledExtensionNames = names;
     FP_IN; VkResult r = create_instance(&ci, NULL, instance); FP_OUT;
     if (names != local) free(names);
-    VLOG("guest vkCreateInstance: %d", r);
+    VLOG("guest vkCreateInstance: %d (Vulkan %u.%u asked)", r, VK_API_VERSION_MAJOR(guest_api), VK_API_VERSION_MINOR(guest_api));
     return r;
 }
 
@@ -296,6 +370,9 @@ static void guest_vkDestroySurfaceKHR(VkInstance i, VkSurfaceKHR h, const VkAllo
 }
 
 static VkResult guest_vkCreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR *ci, const VkAllocationCallbacks *a, VkSwapchainKHR *out) {
+    { static int told; if (told++ < 2) VLOG("guest vkCreateSwapchainKHR asks: %u images, format %d/%d, %ux%u, layers %u, usage 0x%x, transform 0x%x, alpha 0x%x, present mode %d, clipped %u",
+        ci->minImageCount, ci->imageFormat, ci->imageColorSpace, ci->imageExtent.width, ci->imageExtent.height, ci->imageArrayLayers, ci->imageUsage, ci->preTransform,
+        ci->compositeAlpha, ci->presentMode, ci->clipped); }
     pthread_mutex_lock(&present_mu);
     GSurf *g = surf_of(ci->surface);
     GSwap *s = g && ci->minImageCount && ci->minImageCount <= GMAX ? calloc(1, sizeof *s) : NULL;
@@ -372,16 +449,29 @@ static void guest_vkGetDeviceQueue(VkDevice d, uint32_t family, uint32_t index, 
 SURFACE_QUERY(vkGetPhysicalDeviceSurfaceSupportKHR, (VkPhysicalDevice d, uint32_t queue, VkSurfaceKHR s, VkBool32 *out), (d, queue, rs, out))
 // A guest may ask for the surface's minimum image count, yet size its per-frame arrays for 3 and index them with the acquired image index.
 // Android 15 and later surfaces report a minimum of 4 (Qualcomm's driver and Turnip alike); image 3 then reads past those arrays. The guest's
-// images are this file's own (GSwap, handed out in turn), so the guest is told a minimum of at most 3, what Android 13 reports
+// images are this file's own (GSwap, handed out in turn), so the guest is told a minimum of at most 3, what Android 13 reports.
+// PEANUTS: at most the profile's guest_min_images instead where it sets one (DM_VK_GUEST_MIN_IMAGES overrides): Super Mario Galaxy asks for 2 images, as on the
+// Switch, and traps (main+0x4d26e0, SIGILL, before vkCreateSwapchainKHR) when the minimum is above that. The real swapchain keeps Android's own minimum.
+// The rest is what the Switch's VI surface reports, which the guest's own checks were written against; the real swapchain takes what the Android surface
+// lists (swap_window): the INHERIT transform listed (Galaxy asks for it; README, the Mac host), the current transform IDENTITY (the VI layer is never
+// rotated; the AYN Odin 3's panel reports ROTATE_90) and OPAQUE composite alpha listed (the Odin 3 lists INHERIT alone; Galaxy asks for OPAQUE)
 static VkResult guest_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice d, VkSurfaceKHR s, VkSurfaceCapabilitiesKHR *out) {
     pthread_mutex_lock(&present_mu);
     GSurf *g = surf_of(s); VkResult r = VK_ERROR_SURFACE_LOST_KHR;
     if (g && surf_window(g) && vka_guest_begin_wsi(g->epoch)) { r = real_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d, g->real, out); vka_guest_end_wsi(); }
     pthread_mutex_unlock(&present_mu);
-    if (r == VK_SUCCESS && out->minImageCount > 3) {
-        static int told; if (!told++) VLOG("guest surface caps for the guest: images from 3 (Android %u)", out->minImageCount);
-        out->minImageCount = 3;
-    }
+    if (r != VK_SUCCESS) return r;
+    VkSurfaceCapabilitiesKHR android = *out;
+    int most = VKA_ENV("DM_VK_GUEST_MIN_IMAGES", DM_GAME_GUEST_MIN_IMAGES ? (int)DM_GAME_GUEST_MIN_IMAGES : 3); if (most < 1) most = 1;
+    if (out->minImageCount > (uint32_t)most) out->minImageCount = (uint32_t)most;
+    out->supportedTransforms |= VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR;
+    out->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    out->supportedCompositeAlpha |= VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    static int told;
+    if (told++ < 2 && memcmp(&android, out, sizeof android))
+        VLOG("guest surface caps for the guest: images from %u (Android %u), transforms 0x%x current 0x%x (Android 0x%x current 0x%x), alpha 0x%x (Android 0x%x)",
+             out->minImageCount, android.minImageCount, out->supportedTransforms, out->currentTransform, android.supportedTransforms, android.currentTransform,
+             out->supportedCompositeAlpha, android.supportedCompositeAlpha);
     return r;
 }
 SURFACE_QUERY(vkGetPhysicalDeviceSurfaceFormatsKHR, (VkPhysicalDevice d, VkSurfaceKHR s, uint32_t *n, VkSurfaceFormatKHR *out), (d, rs, n, out))
@@ -768,6 +858,7 @@ static void *wrapped(const char *name) {
 #define WRAPPED_FP(f, ret, params, args) if (!strcmp(name, #f)) return (void *)fp_##f##_bs;
     GUEST_FP(WRAPPED_FP)
     WRAPPED_FP(vkCreateDevice, , , )
+    WRAPPED_FP(vkCreateShaderModule, , , )
     WRAPPED_FP(vkQueueSubmit, , , )
     WRAPPED_FP(vkQueueWaitIdle, , , )
 #undef WRAPPED_FP
