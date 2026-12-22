@@ -410,6 +410,8 @@ DM_VK_GS_CLAIM	developer	Graphics			text			both
 DM_VK_GS_FILL	developer	Graphics			text		1 with Qualcomm's driver, 0 with others	both						
 DM_VK_GS_SPV	internal	Diagnostics			text			both						test harness
 DM_VK_GUEST_FPCR	developer	Diagnostics			text			both						
+DM_VK_GUEST_MIN_IMAGES	developer	Graphics			text			both						
+DM_VK_GUEST_NONUNIFORM	developer	Graphics			text			both						
 DM_VK_GW_SORT_KEEP	developer	Graphics			text			both						
 DM_VK_HANG_EXIT	developer	Graphics			text			both						
 DM_VK_HANG_S	developer	Graphics			text			both						
