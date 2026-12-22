@@ -6,6 +6,7 @@
 #include "vka_guest_crop.h"
 #include "game_profile.h"
 #include "vka_spvpatch.h"
+#include "vka_spv_guestfix.h"
 #include <dlfcn.h>
 
 static void *loader;
@@ -14,6 +15,7 @@ static PFN_vkGetDeviceProcAddr real_gdpa;
 static PFN_vkCreateInstance create_instance;
 static PFN_vkEnumerateInstanceExtensionProperties enumerate_extensions;
 static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  // read by the entry below
+#include "vka_guest_trace.h"
 
 // KH2 draws on a 72 KiB nn::os fiber. A cold Android pipeline compile may use
 // more stack than the entire fiber. All six Vulkan arguments are in x0-x5;
@@ -28,6 +30,7 @@ static PFN_vkCreateGraphicsPipelines compile_pipelines __attribute__((used));  /
 #define FP_OUT vka_fp_leave(fp_)
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) __attribute__((used));
 static VkResult fp_vkCreateGraphicsPipelines(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *out) {
+    if (vka_guest_trace_on()) vka_guest_trace_pipelines(n, ci);
     FP_IN; VkResult r = compile_pipelines(d, c, n, ci, NULL, out); FP_OUT; return r;
 }
 GUEST_BIGSTACK(fp_vkCreateGraphicsPipelines)
@@ -118,6 +121,7 @@ static VkResult fp_vkCreateDevice(VkPhysicalDevice p, const VkDeviceCreateInfo *
                  how, ub, sb, si, st);
         } else VLOG("guest NonUniform indexing (DM_VK_GUEST_NONUNIFORM): %s", how);
     }
+    if (vka_guest_trace_on()) vka_guest_trace_device(ci);
     FP_IN; VkResult r = fpreal_vkCreateDevice(p, ci, NULL, out); FP_OUT;
     VLOG("guest vkCreateDevice: %d (%u queue families, %u extensions)", r, ci ? ci->queueCreateInfoCount : 0, ci ? ci->enabledExtensionCount : 0);
     if (r == VK_SUCCESS) { last_physical = p; last_device = *out; }
@@ -129,6 +133,16 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
 static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *out) {
     static int made, changed, sites_all, failed;
     VkShaderModuleCreateInfo c2; uint32_t *nw = NULL;
+    // DM_VK_GUEST_SPV_FIX (default 1): a struct member's ArrayStride moved onto its array type, an unwritten FragDepth made Private
+    // (vka_spv_guestfix.h: Super Mario Sunshine's GameCube layer). Modules without either are passed as they are
+    VkShaderModuleCreateInfo c1; uint32_t *fx1 = NULL, *fx2 = NULL;
+    if (ci && ci->pCode && ci->codeSize >= 20 && VKA_ENV("DM_VK_GUEST_SPV_FIX", 1)) {
+        static _Atomic int n_stride, n_depth;
+        size_t on = 0; const uint32_t *cur = ci->pCode; size_t cn = ci->codeSize / 4;
+        if ((fx1 = vka_spv_member_arraystride(cur, cn, &on))) { cur = fx1; cn = on; if (!atomic_fetch_add(&n_stride, 1)) VLOG("guest shader module: a struct member's ArrayStride moved onto its array type (DM_VK_GUEST_SPV_FIX)"); }
+        if ((fx2 = vka_spv_unused_fragdepth(cur, cn, &on))) { cur = fx2; cn = on; if (!atomic_fetch_add(&n_depth, 1)) VLOG("guest shader module: a FragDepth output it never writes made Private (DM_VK_GUEST_SPV_FIX)"); }
+        if (cur != ci->pCode) { c1 = *ci; c1.pCode = cur; c1.codeSize = cn * 4; ci = &c1; }
+    }
     if (ci && ci->pCode && ci->codeSize >= 20 && nu_wanted()) {
         size_t on = 0; int sites = 0; unsigned caps = 0; char err[160];
         nw = vka_spv_nonuniform(ci->pCode, ci->codeSize / 4, &on, &sites, &caps, err, sizeof err);
@@ -138,8 +152,9 @@ static VkResult fp_vkCreateShaderModule(VkDevice d, const VkShaderModuleCreateIn
             if (k <= 3) VLOG("guest shader module: %d descriptor array read(s) by a non-constant index decorated NonUniform (arrays: 0x%x = 1 uniform buffers, 2 storage buffers, 4 sampled images, 8 storage images)", sites, caps);
         } else if (err[0] && __atomic_add_fetch(&failed, 1, __ATOMIC_RELAXED) <= 3) VRED("guest shader module: not decorated NonUniform: %s", err);
     }
+    if (vka_guest_trace_on() && ci) vka_guest_trace_module(ci->pCode, ci->codeSize / 4);
     FP_IN; VkResult r = fpreal_vkCreateShaderModule(d, ci, NULL, out); FP_OUT;
-    free(nw);
+    free(nw); free(fx1); free(fx2);
     int m = __atomic_add_fetch(&made, 1, __ATOMIC_RELAXED);
     if (m % 1000 == 0 && nu_wanted()) VLOG("guest shader modules: %d made, %d decorated NonUniform (%d reads), %d not readable", m, __atomic_load_n(&changed, __ATOMIC_RELAXED),
                                           __atomic_load_n(&sites_all, __ATOMIC_RELAXED), __atomic_load_n(&failed, __ATOMIC_RELAXED));
@@ -198,6 +213,10 @@ static VkResult create(const VkInstanceCreateInfo *in, const VkAllocationCallbac
     VkInstanceCreateInfo ci = *in;
     guest_api = in->pApplicationInfo && in->pApplicationInfo->apiVersion ? in->pApplicationInfo->apiVersion : VK_API_VERSION_1_0;
     ci.ppEnabledExtensionNames = names;
+    // A Switch game may name the Switch's own instance layers (Super Mario Sunshine in 3D All-Stars got -6, VK_ERROR_LAYER_NOT_PRESENT): Android has none of them,
+    // and its window system is the host's (GSurf, GSwap), so no layer the guest names is enabled
+    for (uint32_t i = 0; i < in->enabledLayerCount; ++i) VLOG("guest vkCreateInstance: layer %s not enabled (the Switch's; Android has none of its layers)", in->ppEnabledLayerNames[i]);
+    ci.enabledLayerCount = 0; ci.ppEnabledLayerNames = NULL;
     FP_IN; VkResult r = create_instance(&ci, NULL, instance); FP_OUT;
     if (names != local) free(names);
     VLOG("guest vkCreateInstance: %d (Vulkan %u.%u asked)", r, VK_API_VERSION_MAJOR(guest_api), VK_API_VERSION_MINOR(guest_api));
@@ -705,7 +724,8 @@ done:
 typedef VkResult (*na_create_fn)(void *, const void *, const void *, void *);
 typedef void (*na_destroy_fn)(void *, uint64_t, const void *);
 typedef void (*na_self_fn)(void *, const void *);
-#define NA_C(f) static na_create_fn na_real_##f; static VkResult na_##f(void *d, const void *ci, const void *a, void *o) { (void)a; return na_real_##f(d, ci, NULL, o); }
+#define NA_C(f) static na_create_fn na_real_##f; static VkResult na_##f(void *d, const void *ci, const void *a, void *o) { (void)a; VkResult r_ = na_real_##f(d, ci, NULL, o); \
+    if (vka_guest_trace_on() && r_ == VK_SUCCESS) vka_guest_trace_create(#f, ci, o); return r_; }
 #define NA_D(f) static na_destroy_fn na_real_##f; static void na_##f(void *d, uint64_t h, const void *a) { (void)a; na_real_##f(d, h, NULL); }
 #define NA_S(f) static na_self_fn na_real_##f; static void na_##f(void *d, const void *a) { (void)a; na_real_##f(d, NULL); }
 NA_CREATE(NA_C) NA_DESTROY(NA_D) NA_DESTROY_SELF(NA_S)
@@ -846,6 +866,7 @@ static void *wrapped(const char *name) {
     if (!strcmp(name, "vkCreateGraphicsPipelines")) return (void *)fp_vkCreateGraphicsPipelines_bs;
     if (!strcmp(name, "vkGetInstanceProcAddr")) return guest_vkGetInstanceProcAddr;
     if (!strcmp(name, "vkGetDeviceProcAddr")) return guest_vkGetDeviceProcAddr;
+    { void *t = vka_guest_trace_wrapped(name); if (t) return t; }
 #define TR_W(f) if (!strcmp(name, #f)) return (void *)tr_##f;
     TR_W(vkCreateCommandPool) TR_W(vkDestroyCommandPool) TR_W(vkResetCommandPool) TR_W(vkAllocateCommandBuffers) TR_W(vkFreeCommandBuffers)
 #undef TR_W

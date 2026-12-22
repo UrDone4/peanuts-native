@@ -227,6 +227,40 @@ HLE_FORCE("_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKN
     return RES_OK;
 }
 
+// A persistent offline page session (nn::web::OfflineWebSession, SDK 9+): Super Mario Sunshine in Super Mario 3D All-Stars (010049900F546002) starts one at boot for its
+// collection's menu (StardustMenu, an HTML page of the collection's launcher over the game; not the game's own pause menu) and crashed in the SDK's Start on the missing applet service (sdk+0x140784, a null read).
+// No page is shown: the session starts with an event that never fires; when that menu opens the game polls TryReceiveContentMessage until the page speaks, shows it, sends
+// "appear" and waits for it to close, then reads the exit reason (2: hard exit) and the last URL (http://localhost/return_to_launcher: back to the launcher;
+// any other: back to the game, the URL's query its camera settings). Here the page answers at once and closes with BackPressed and no URL: the menu closes at once.
+static _Alignas(16) uint8_t g_ev_web[0x100];
+HLE_FORCE("_ZN2nn3web17OfflineWebSession10InitializeEPvm", "offline page session init: no applet, nothing to set up", Result, h_webs_Init, void *self, void *buf, size_t n) {
+    (void)self; (void)buf; (void)n; return RES_OK;
+}
+HLE_FORCE("_ZN2nn3web17OfflineWebSession5StartEPPNS_2os15SystemEventTypeERKNS0_22ShowOfflineHtmlPageArgE", "offline page session start: no page; an event that never fires",
+          Result, h_webs_Start, void *self, void **ev, const void *arg) {
+    (void)self; (void)arg;
+    static int bound; if (!bound) { hle_bind_system_event(g_ev_web, 0); bound = 1; }
+    if (ev) *ev = g_ev_web;
+    LOG("web::OfflineWebSession::Start (no page: the session stands in, the collection's menu closes at once)");
+    return RES_OK;
+}
+HLE_FORCE("_ZN2nn3web17OfflineWebSession24TryReceiveContentMessageEPmPcm", "offline page session: an empty message at once (the page is 'ready')",
+          int, h_webs_Recv, void *self, size_t *got, char *buf, size_t n) { (void)self; if (got) *got = 0; if (buf && n) buf[0] = 0; return 1; }
+HLE_FORCE("_ZN2nn3web17OfflineWebSession21TrySendContentMessageEPKcm", "offline page session: message taken, nothing shown", int, h_webs_Send, void *self, const char *m, size_t n) {
+    (void)self; (void)m; (void)n; return 1;
+}
+HLE_FORCE("_ZN2nn3web17OfflineWebSession6AppearEv", "offline page session: nothing shown", Result, h_webs_Appear, void *self) { (void)self; return RES_OK; }
+HLE_FORCE("_ZN2nn3web17OfflineWebSession11WaitForExitEPNS0_26OfflineHtmlPageReturnValueE", "offline page session: closed at once with BackPressed and no URL",
+          Result, h_webs_Wait, void *self, void *rv) {
+    (void)self;
+    if (rv) *(uint32_t *)rv = 1;   // OfflineExitReason::BackPressed; the last URL stays the constructed empty string
+    LOG("web::OfflineWebSession::WaitForExit (no page: closed, back to the game)");
+    return RES_OK;
+}
+HLE_FORCE("_ZNK2nn3web17OfflineWebSession16NeedsWaitForExitEv", "offline page session: nothing to wait for", int, h_webs_Needs, const void *self) { (void)self; return 0; }
+HLE_FORCE("_ZN2nn3web17OfflineWebSession11RequestExitEv", "offline page session: nothing to close", Result, h_webs_Exit, void *self) { (void)self; return RES_OK; }
+HLE_FORCE("_ZN2nn3web17OfflineWebSession8FinalizeEv", "offline page session: nothing to free", void, h_webs_Fin, void *self) { (void)self; }
+
 // ---------- C interface (nnsocket* / nnssl*): offline as well. The arguments are all in registers and the host does not look at them ----------
 HLE_FORCE("nnsocketAccept", "offline (cut)", int, h_c_sk_Accept, void) { return -1; }
 HLE_FORCE("nnsocketListen", "offline (cut)", int, h_c_sk_Listen, void) { return -1; }
