@@ -1,0 +1,43 @@
+# Super Mario Sunshine in Super Mario 3D All-Stars (application 010049900F546000, program 2), update 1.1.4. Drafted by scripts/build_ipa_from_nsp.py, brought up
+# on Android (AYN Odin 3, guest Vulkan) only. NERD's Hagi GameCube layer, as Super Mario Galaxy (010099C022B96000); the game's code is an NRO in an .nrolz container
+
+# ---- Identity ----
+title_id	010049900F546002
+program_id	010049900F546002
+
+# ---- App ----
+name	Super Mario Sunshine
+ipa	SuperMarioSunshine.ipa
+app_category	public.app-category.action-games
+# Hagi (hagi.config): the Wii pointer is the touch screen in handheld mode
+op_mode	handheld
+
+# ---- Versions ----
+build	v393216	1.1.4	main=b21e3733e11d6fcf1a8d57ce51bef4a5	subsdk0=3b1090649ca17ee83e29f43600b63be5	sdk=cdb385c299fdba2786299ea08a86ca25
+package	v393216
+shader_versions	v393216
+
+# ---- Files ----
+# not loaded, main takes nothing from them the host does not supply: subsdk1 (NintendoSDK_OpenGL), subsdk2 (NintendoSDK_Vulkan)
+modules	main subsdk0 sdk
+romfs_marker	MarioSunshine/Super_Mario_Sunshine_Stardust-trimmed.gcm
+zip_store	.cache:.gcm:.har:.mp4:.nrolz:.png
+
+# ---- Memory ----
+# main sets a 3.08 GB heap (SetHeapSize 0xc5400000 at boot, Odin 3); the survey's 5 GB block with a 4.4 GB alias region left a 0.12 GB heap region.
+# So the block is 4 GB with 256 MB alias and stack regions, as Hades' (heap region 3.25 GB); the alias region is the Switch's 64 GB anyway (address_space 39)
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+# the NPDM declares 8 MB of system resource
+sys_resource	0x800000
+# the NPDM declares a 39-bit address space: the Switch's 64 GB alias region, reserved without commit
+address_space	39
+
+# ---- Graphics ----
+# main imports Vulkan, not NVN (subsdk2, NVIDIA's Vulkan driver, is not loaded). On Android the guest's Vulkan goes straight to the phone's driver
+# (engine/gfx/vk_android/vka_guest.c, DM_GUEST_VULKAN), as Galaxy's: Hagi generates its SPIR-V at run time, so no capture. guest_vulkan <main build>
+guest_vulkan	b21e3733e11d6fcf1a8d57ce51bef4a5
+# the 2 swapchain images it asks for, as Galaxy (the same Hagi layer traps when the surface's minimum is above them)
+guest_min_images	2
+shader_note	Super Mario Sunshine has no NVN shaders (its SPIR-V shaders go through the Vulkan layer)
