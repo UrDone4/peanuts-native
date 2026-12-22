@@ -69,6 +69,7 @@ int main(void) {
     printf("depth_mode=%d\n", (int)DM_GAME_DEPTH_MODE);
     printf("mem_fileback=%d\n", (int)DM_GAME_MEM_FILEBACK);
     printf("pool_giveback_async=%d\n", (int)DM_GAME_POOL_GIVEBACK_ASYNC);
+    printf("guest_min_images=%d\n", (int)DM_GAME_GUEST_MIN_IMAGES);
 // END GENERATED: scalar-dump
     { static const char *mods[] = DM_GAME_MODULES; for (int i = 0; i < DM_GAME_NMOD; i++) printf("modules[%d]=%s\n", i, mods[i]); }
     { static const struct { const char *build, *ver; } dv[] = {DM_GAME_DISPLAY_VERSIONS};   // real call sites wrap it in braces (hle_sdk16.c:16, hle_cheats.c:1719); no NDISPLAY_VERSIONS counterpart, sizeof is the count

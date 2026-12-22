@@ -73,6 +73,7 @@ int main(int argc, char **argv) {
     printf("depth_mode=%d\n", (int)p->depth_mode);
     printf("mem_fileback=%d\n", (int)p->mem_fileback);
     printf("pool_giveback_async=%d\n", (int)p->pool_giveback_async);
+    printf("guest_min_images=%d\n", (int)p->guest_min_images);
 // END GENERATED: scalar-dump
     for (int i = 0; i < (int)p->nmod; i++) printf("modules[%d]=%s\n", i, p->modules[i]);
     for (int i = 0; i < (int)p->ndisplay_versions; i++) printf("display_versions[%d]=%s,%s\n", i, p->display_versions[i].build, p->display_versions[i].ver);
