@@ -213,6 +213,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `plat_android.c` reports `EOPNOTSUPP` from `getxattr` / `removexattr` as `ENODATA` (`PLAT_ENOATTR`): on a filesystem with no attributes, none is present, as `plat.h` promises. Setting one still fails; FUSE `/sdcard` is case-insensitive, so two guest names differing only in case (a `.dm-case-N` alias, which needs the attribute) still cannot be created there (open; no game has needed it).
 - **Found on:** [Donkey Kong Bananza](../../games/040074A01BF12000/README.md) on Android, a new game in the play app (its save had only `config.sav`); the test seed already had the slot folder `0`.
 
+### A picked save folder for a program of a collection (Android)
+
+- **Symptom:** (Android) the game's Folders card shows the picked save folder (`… (picked)`), but the start plays the default one: the log's save line names `files/saves/<application ID>` with `(existing)`. A program of a collection: Super Mario Sunshine (`010049900F546002`) in Super Mario 3D All-Stars (`010049900F546000`).
+- **Cause:** Folders keeps the pick under the game card's title ID (`folder_save_<card ID>`), and a start looked it up under the ID of the save it opens, the application's (a program pack's `pack.tsv` application row), which differs for a program of a collection.
+- **Fix:** `GameActivity.saveDir` asks `SavePick.picked`: the card's pick, else one kept under the application's ID. A game whose card and save share an ID is unchanged.
+- **Check:** `packer/tests/test_android_savepick.py` (`SavePickJvmTest`).
+- **Found on:** Super Mario Sunshine in Super Mario 3D All-Stars on an AYN Odin 3, a test run's empty save folder picked for a smoke route recording.
+
 <!-- commits keep the save folder (#485) -->
 ### Commits keep the Android save folder itself
 
