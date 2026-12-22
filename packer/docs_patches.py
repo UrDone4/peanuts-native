@@ -239,6 +239,9 @@ SWITCH_BINDING = [
      'why': "the docked frame was measured too slow, or too big for the phone's memory, in this game"}),
     ('needs_firmware_fonts', '', {'what': "the Android launcher asks for the firmware's fonts before Play", 'now': 'game', 'goal': 'game', 'purpose': 'runtime',
      'why': "a warning before the start, not what makes the game run: the game is known to stop at boot with Android's fallback font"}),
+    ('guest_min_images', '', {'what': "the most swapchain images a guest Vulkan game is told it needs (the surface's minimum; the host's default 3)", 'now': 'game', 'goal': 'game', 'purpose': 'runtime',
+     'checked': 'Super Mario Galaxy 1.3.1 on the AYN Odin 3, 2026-12-22: asks for 2 and traps at main+0x4d26e0 above that',
+     'why': "what the game asks for, as on the Switch, where the surface allows it; the Android swapchain under it keeps its own minimum. A default of 2 for every game would undo Hades' fix for Android 15"}),
     ('op_mode', '', {'what': 'the operation mode at start', 'now': 'game', 'goal': 'game', 'purpose': 'runtime', 'why': "the game's controls (handheld: the touch screen instead of a gyro pointer)"}),
 ]
 
