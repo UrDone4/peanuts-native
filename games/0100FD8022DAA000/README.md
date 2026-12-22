@@ -1,7 +1,7 @@
 # Super Mario Galaxy 2 (`0100FD8022DAA000`)
 <!-- games table row: sdk=18.3.5 | engine=NERD's Hagi Wii layer (recompiled PowerPC) | graphics=Vulkan -->
 
-Update 1.4.0 (v393216) over the base game, SDK 18.3.5. NERD's Hagi Wii layer, as in Super Mario Galaxy ([010099C022B96000](../010099C022B96000/README.md)): the Wii game's PowerPC code is statically recompiled into `main`, and Hagi stands in for the Wii hardware (GX on **Vulkan** with SPIR-V generated at run time, the DSP, disc reads from the RomFS). Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`, the last two Galaxy's builds; `subsdk1`–`subsdk4` (GLSLC, `nn::pcm`, NVIDIA's OpenGL and Vulkan drivers) are not loaded. Everything Galaxy needed from the Vulkan layer and the host carries over; the profile is Galaxy's with its own memory layout and shader list. Brought up on the Mac (the title, file select by touch, the opening and the first storybook stage at 59 fps) and plays on the iPhone.
+Update 1.4.0 (v393216) over the base game, SDK 18.3.5. NERD's Hagi Wii layer, as in Super Mario Galaxy ([010099C022B96000](../010099C022B96000/README.md)): the Wii game's PowerPC code is statically recompiled into `main`, and Hagi stands in for the Wii hardware (GX on **Vulkan** with SPIR-V generated at run time, the DSP, disc reads from the RomFS). Modules `main`, `subsdk0` (NintendoSDK_movie) and `sdk`, the last two Galaxy's builds; `subsdk1`–`subsdk4` (GLSLC, `nn::pcm`, NVIDIA's OpenGL and Vulkan drivers) are not loaded. Everything Galaxy needed from the Vulkan layer and the host carries over; the profile is Galaxy's with its own memory layout and shader list. Brought up on the Mac (the title, file select by touch, the opening and the first storybook stage at 59 fps) and plays on the iPhone, and on Android with guest Vulkan (AYN Odin 3; see [Android](#android)).
 
 ## What it needs
 
@@ -20,6 +20,13 @@ Update 1.4.0 (v393216) over the base game, SDK 18.3.5. NERD's Hagi Wii layer, as
 - **Resolved: `nn::diag` abort at boot** from `StandardAllocator::Initialize`, long after `nninitStartup`, right after the first Vulkan query pool (`sdk+0x12dad0` ← `main+0x62c52c`). The movie player initializes its own StandardAllocator with virtual address memory, `Initialize(nullptr, 0x18000000)` (384 MB, `main+0x62c280`); Galaxy, on the same SDK, allocates that block from its main allocator first. The guessed 256 MB alias region holds no region after the SDK's 1 GB address-region node area. Fixed by the node area cut for this `sdk` build (`sdk+0x13be4c` / `+0x13bee0`, shared with Galaxy) and a 512 MB alias region: the region is 32 MB aligned, so it starts 64 MB in.
 - The block is 1.25 GB = 256 MB in front + 512 MB alias region + 256 MB stack region + 256 MB heap region; with `main`'s 2.7 GB image about 4 GB of address space, as Galaxy's.
 - Footprint on the Mac (M4 Pro, the opening's first stage) 1.93 GB, flat from 2 to 5 minutes (1.0 GB of it Metal).
+
+## Android
+
+Guest Vulkan (`guest_vulkan`, [rendering.md, Guest Vulkan on Android](../../peanuts-docs/reference/rendering.md#guest-vulkan-on-android)), as Galaxy's: the game's Vulkan calls go to the phone's own driver, and the SPIR-V Hagi generates at run time is the driver's input as it is, so the Android pack needs no capture. Checked on an AYN Odin 3 (Android 15, Adreno 830, Turnip Gen8 V41), the pack built from an unsigned build kit: 6 minutes at 60 fps (p95 17.4 ms), saves written, the models drawn right. The two host changes Galaxy needed apply here too:
+
+- **Two swapchain images** (`guest_min_images 2`): the game asks for 2, as Galaxy, whose `main` traps before it makes its swapchain when the surface's minimum is above that; Galaxy 2 was not tried with the default of 3 ([A game that asks for two swapchain images](../../peanuts-docs/reference/rendering.md#a-game-that-asks-for-two-swapchain-images-guest-vulkan)).
+- **NonUniform descriptor indexing:** 270 of the first 4,000 shader modules have descriptor array reads the host decorates `NonUniform` (1,762 reads; [Descriptor arrays read by a non-uniform index](../../peanuts-docs/reference/rendering.md#descriptor-arrays-read-by-a-non-uniform-index-guest-vulkan)).
 
 ## Shaders
 

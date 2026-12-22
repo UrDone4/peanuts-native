@@ -25,6 +25,12 @@ shader_versions	v393216
 # ---- Graphics ----
 # main imports Vulkan, not NVN: the host's Vulkan layer (dm/gfx/vk/hle_vk.m). Hagi generates its GX shaders as SPIR-V at run time, and the RomFS has no SPIR-V file,
 # so the NSP script captures them by booting the game on the Mac (vk_capture.tsv lists the keys); vk_shaders.py translates the capture
+# PEANUTS: on Android the guest's Vulkan goes straight to the phone's loader/driver (engine/gfx/vk_android/vka_guest.c, DM_GUEST_VULKAN), as Galaxy's: the SPIR-V Hagi
+# generates at run time is the driver's input as it is, so no capture. guest_vulkan <main build>: the launcher and pack_android.py allow that path only for 1.4.0's main.
+# Played on an AYN Odin 3 (Android 15, Turnip): 6 minutes at 60 fps (README, Android)
+guest_vulkan	4c4513d976582b4a7a766401a8ea6dbf
+# the game asks for 2 swapchain images, as Galaxy (whose main traps when the surface's minimum is above that); the host's default is 3
+guest_min_images	2
 
 # ---- Files ----
 # load order as on Horizon: main, subsdk*, sdk; subsdk1–4 (GLSLC, nn::pcm, NVIDIA's OpenGL and Vulkan drivers) are replaced by the host's Vulkan layer and not loaded
