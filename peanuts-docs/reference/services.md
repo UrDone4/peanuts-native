@@ -1198,6 +1198,14 @@ Most service calls can be found before they crash, before the first boot or the 
 
 The collector also reads `.nrolz` containers, which Super Mario Sunshine 1.1.4 uses in Super Mario 3D All-Stars. A 32-bit big-endian size precedes a raw LZ4 block. The collector takes the decoded NRO only when its size agrees with the container and its SHA-256 matches the NRR registration.
 
+### The JIT service (`nn::jit`)
+
+- **Symptom:** a write fault about 0.4 s in, at `main+0x70f0c`, in a loop over a table that should list the game's generated code. The log shows the `jit::` calls but no code made. Super Mario 64 (`010049900F546001`) (3D All-Stars) on an AYN Odin 3.
+- **Cause:** the game imports `nn::jit` (`main+0x28c0`). On Horizon the JIT service (jitsrv) loads the plugin NRO the game hands it, `EmuSystemJITPlugin.nro`, into its own process, and has it write code into a view of the game's memory that the game runs from. Mario 64 asks `GenerateCode` for commands 1 to 4: command 3 translates its N64 code into 14 MB of ARM64 at boot, and command 4 translates more as play reaches it. It does not check the results, so without a service its tables stay empty.
+- **Fix:** the host is the service (`engine/host/hle_jit.c`). The plugin is one of the pack's NROs: the collector takes it through the game's NRR like any other ([Loading NROs with `ro::LoadModule`](#loading-nros-with-roloadmodule)), and the host finds it by the SHA-256 of the image the game passes. It is loaded in the game's process and called on the game's thread, with the host's `memcpy`, `memmove` and `memset` and the game's helper table (`Control` command 0). The code memory becomes a memfd mapped read-execute at the game's address, with a read-write view the plugin writes through, so no page is writable and executable at once. The plugin's interface was read from its disassembly and checked by running it under an emulator with the game's arguments: the comment at the top of `hle_jit.c` has it. The generated code uses no x18, `svc` or system register, so it runs as made; `jit_scan` logs any word that would need the rewriter (`[RED] jit: generated code at`).
+- **Found on:** Super Mario 64 1.1.4 (3D All-Stars) on an AYN Odin 3, Turnip: it plays at 30 fps, the game's own rate. The log's `jit::GenerateCode` lines show what is made (the first four of each command, then powers of two).
+- **Open:** one environment per process, as Mario 64 uses; only this plugin has been run. Linux and Android only: on Apple platforms `CreateJitEnvironment` fails with a red line (no memfd). No host unit test.
+
 ### NRO tables sized from the manifest and snapshots taken on demand
 
 - **Symptom:** `FATAL .../nro.tsv: more NROs than module slots (MAX_MOD 128)` before `nnMain` (GitHub issue [#372](https://github.com/seedds/nxnative/issues/372)); after increasing the capacity, startup eagerly copies several GB of inactive NRO data and bss.

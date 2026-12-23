@@ -724,8 +724,24 @@ done:
 typedef VkResult (*na_create_fn)(void *, const void *, const void *, void *);
 typedef void (*na_destroy_fn)(void *, uint64_t, const void *);
 typedef void (*na_self_fn)(void *, const void *);
-#define NA_C(f) static na_create_fn na_real_##f; static VkResult na_##f(void *d, const void *ci, const void *a, void *o) { (void)a; VkResult r_ = na_real_##f(d, ci, NULL, o); \
-    if (vka_guest_trace_on() && r_ == VK_SUCCESS) vka_guest_trace_create(#f, ci, o); return r_; }
+// Super Mario 64 (3D All-Stars): the guest's descriptor pools may free their sets. The game makes its texture pool (4096 sets, main+0xafb0) without
+// VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT yet frees a texture's set when it drops the texture (main+0xc920). NVIDIA's driver reuses the
+// space; Turnip, as the spec allows, never does, so after 47 s of play an allocation failed, the game wrote a null set (main+0xf16c) and the
+// driver read through it (SIGSEGV in libvulkan_freedreno.so, 2026-12-23). The bit only permits frees; DM_VK_GUEST_POOL_FREE=0 leaves pools as asked
+static const void *na_adjust(const char *f, const void *ci, VkDescriptorPoolCreateInfo *tmp) {
+    if (strcmp(f, "vkCreateDescriptorPool") || !ci) return ci;
+    const VkDescriptorPoolCreateInfo *pc = ci;
+    if (pc->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT) return ci;
+    static int on = -1; if (on < 0) { const char *e = getenv("DM_VK_GUEST_POOL_FREE"); on = !e || atoi(e) != 0; }
+    static int logged;
+    if (logged++ < 4) VLOG("guest vkCreateDescriptorPool: %u sets, flags 0x%x: %s", pc->maxSets, pc->flags,
+                          on ? "FREE_DESCRIPTOR_SET added (the game may free its sets; DM_VK_GUEST_POOL_FREE)" : "as asked (DM_VK_GUEST_POOL_FREE=0)");
+    if (!on) return ci;
+    *tmp = *pc; tmp->flags |= VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; return tmp;
+}
+#define NA_C(f) static na_create_fn na_real_##f; static VkResult na_##f(void *d, const void *ci, const void *a, void *o) { (void)a; \
+    VkDescriptorPoolCreateInfo t_; const void *c_ = na_adjust(#f, ci, &t_); VkResult r_ = na_real_##f(d, c_, NULL, o); \
+    if (vka_guest_trace_on() && r_ == VK_SUCCESS) vka_guest_trace_create(#f, c_, o); return r_; }
 #define NA_D(f) static na_destroy_fn na_real_##f; static void na_##f(void *d, uint64_t h, const void *a) { (void)a; na_real_##f(d, h, NULL); }
 #define NA_S(f) static na_self_fn na_real_##f; static void na_##f(void *d, const void *a) { (void)a; na_real_##f(d, NULL); }
 NA_CREATE(NA_C) NA_DESTROY(NA_D) NA_DESTROY_SELF(NA_S)
