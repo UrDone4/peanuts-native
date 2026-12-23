@@ -31,6 +31,9 @@ shader_versions	v327680
 guest_vulkan	9d08cadcbcc1cea428381745291f8bc2
 # the game asks for 2 swapchain images, as on the Switch, and traps (main+0x4d26e0) when the surface's minimum is above that; the host's default is 3
 guest_min_images	2
+# one GX command writer (main+0xab1907c0) shared by the threads of core 0 without a lock: a worker wrote through it while another ended a display list,
+# a null read at main+0x554f4 entering the first galaxy after the opening (Odin 3); the core lock for the whole run keeps them apart, as on Horizon
+core_preempt	lock_run
 
 # ---- Files ----
 # load order as on Horizon: main, subsdk*, sdk; subsdk1–4 (GLSLC, nn::pcm, NVIDIA's OpenGL and Vulkan drivers) are replaced by the host's Vulkan layer and not loaded
