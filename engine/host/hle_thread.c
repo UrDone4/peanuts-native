@@ -133,7 +133,7 @@ static struct { pthread_mutex_t m; pthread_cond_t c; uint64_t next, serving; str
     {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0}, {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0}};
 static uint64_t g_core_lock_end;   // the lock applies until then (DM_CORE_LOCK_SECS from the main thread's start, default 20; 0 = for good): Xenoblade's heap race is at boot, and the lock's waits cost 2-3 hitches of 70-100 ms in 5 min of play
 static int core_preempt_env(void) { const char *e = getenv("DM_CORE_PREEMPT"); if (!e) return -1; return !strcmp(e, "lock") ? 2 : atoi(e); }   // DM_CORE_PREEMPT: 0 off, 1 the peer check, 2 or lock the core lock; -1 unset (the profile's core_preempt)
-static int core_lock_on(void) { if (g_core_lock < 0) { int v = core_preempt_env(); g_core_lock = v >= 0 ? v == 2 : DM_GAME_CORE_PREEMPT == 2; } return g_core_lock; }   // the profile's core_preempt lock, DM_CORE_PREEMPT overrides
+static int core_lock_on(void) { if (g_core_lock < 0) { int v = core_preempt_env(); g_core_lock = v >= 0 ? v == 2 : DM_GAME_CORE_PREEMPT == 2 || DM_GAME_CORE_PREEMPT == 3; } return g_core_lock; }   // the profile's core_preempt lock or lock_run, DM_CORE_PREEMPT overrides
 static void core_lock_take(struct thr *t);
 static void core_lock_give(struct thr *t);
 // A departing peer can notify waiters in dm_yield_to_core_peers on its same-core handoff.
@@ -1055,7 +1055,7 @@ static void hitch_init(void) {
 uint32_t svc_thread_main_init(void) {
     pthread_key_create(&g_keythr, NULL);
     qos_map_init();
-    { int v = core_preempt_env(); g_core_preempt = v >= 0 ? v == 1 : DM_GAME_CORE_PREEMPT == 1; }   // 2 (core_preempt lock) is the core lock, not core_preempt
+    { int v = core_preempt_env(); g_core_preempt = v >= 0 ? v == 1 : DM_GAME_CORE_PREEMPT == 1; }   // 2 and 3 (core_preempt lock, lock_run) are the core lock, not core_preempt
     { const char *e = getenv("DM_MAIN_HANDOFF_NOTIFY"); g_main_handoff_notify = e ? atoi(e) != 0 : 1; }   // default on Android (avoids 50 us nanosleep timer-slack stalls in dm_yield_to_core_peers)
     if (g_main_handoff_notify) {
         wait_cv_init(&g_main_handoff_cv);
@@ -1075,8 +1075,11 @@ uint32_t svc_thread_main_init(void) {
     pthread_setspecific(g_keythr, t);
     t->clk = -1; core_lock_take(t);   // core lock
     if (core_lock_on()) {
-        const char *w = getenv("DM_CORE_LOCK_SECS"); long secs = w ? atol(w) : 20; g_core_lock_end = secs > 0 ? now_ns() + (uint64_t)secs * 1000000000ull : 0;
-        LOG("DM_CORE_PREEMPT=lock: the guest threads of one core take turns, as on Horizon (a core's lock held in guest code, given up at SVCs; preempted by a higher priority)"); }
+        // the profile's core_preempt lock_run holds it for the whole run (Super Mario Galaxy: a race in any scene load, minutes in), lock for the first 20 s; DM_CORE_LOCK_SECS overrides either
+        const char *w = getenv("DM_CORE_LOCK_SECS"); long secs = w ? atol(w) : core_preempt_env() < 0 && DM_GAME_CORE_PREEMPT == 3 ? 0 : 20;
+        g_core_lock_end = secs > 0 ? now_ns() + (uint64_t)secs * 1000000000ull : 0;
+        LOG("DM_CORE_PREEMPT=lock: the guest threads of one core take turns, as on Horizon (a core's lock held in guest code, given up at SVCs; preempted by a higher priority), %s",
+            g_core_lock_end ? "for the first seconds (DM_CORE_LOCK_SECS)" : "for the whole run"); }
     guest_thread_set_id(t->id);   // main.c ran guest_thread_init before this, and no guest code has run yet
     plat_thread_set_name("0x1001 main thread");
     LOG("main guest thread QoS %#x (priority %d)", t->qos, t->prio);

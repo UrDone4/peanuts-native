@@ -120,11 +120,13 @@ class GameLevels(unittest.TestCase):
         gaps = game_levels.core_gap_keys()
         for k in ('present_snap', 'pso_mtl4'): self.assertNotIn(k, gaps)
         for k in ('enc_thread', 'vconv_range', 'tbuf_copy', 'render_cond'): self.assertIn(k, gaps)
-        # core_preempt lock guards Xenoblade's own cross-core race (its core masks: the crashing thread is alone on core 2), which no scheduling of one core retires: compat, not a gap
-        self.assertNotIn('core_preempt', gaps)
-        cp = [b for k, v, b in docs_patches.SWITCH_BINDING if k == 'core_preempt']
-        self.assertEqual([b['goal'] for b in cp], ['game'])
-        for k in ('mask 0x1', 'mask 0x2', 'mask 0x4', 'DM_CORE_PREEMPT=lock', 'compat'): self.assertIn(k, cp[0]['why'])
+        # core_preempt lock guards Xenoblade's own cross-core race (its core masks: the crashing thread is alone on core 2), which no scheduling of one core retires: compat, not a gap.
+        # lock_run guards a race between threads of one core, which Horizon never runs at once: a host gap (Super Mario Galaxy)
+        cp = {v: b for k, v, b in docs_patches.SWITCH_BINDING if k == 'core_preempt'}
+        self.assertEqual({v: b['goal'] for v, b in cp.items()}, {'lock': 'game', 'lock_run': 'host'})
+        self.assertIn('core_preempt', gaps)
+        for k in ('mask 0x1', 'mask 0x2', 'mask 0x4', 'DM_CORE_PREEMPT=lock', 'compat'): self.assertIn(k, cp['lock']['why'])
+        self.assertIs(docs_patches.classify(docs_patches.SWITCH_BINDING, 'core_preempt', 'lock_run'), cp['lock_run'])   # its row comes before lock's, which is its prefix
 
     def test_tsb_rows_retired_for_the_rule(self):   # the rewriter's Unity 2018 rule runs on every Unity 2018 module: no profile lists the loads, the test keeps the list
         sys.path.insert(0, str(REPO / 'packer'))
